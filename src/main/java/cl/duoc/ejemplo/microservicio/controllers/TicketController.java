@@ -1,4 +1,3 @@
-
 package cl.duoc.ejemplo.microservicio.controllers;
 
 import cl.duoc.ejemplo.microservicio.model.Ticket;
@@ -11,6 +10,7 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.Map;
 import java.util.List;
+import java.util.Arrays;
 import java.io.IOException;
 
 import org.springframework.http.ContentDisposition;
@@ -542,6 +542,10 @@ public class TicketController {
     }
 
 
+    // ==========================================
+    // VALIDAR PERMISO ADMINISTRATIVO AZURE AD B2C
+    // ==========================================
+
     private boolean esAdministrador(Jwt jwt) {
 
         if (jwt == null) {
@@ -549,11 +553,17 @@ public class TicketController {
             return false;
         }
 
-        List<String> roles =
-                jwt.getClaimAsStringList("roles");
+        String permisos = jwt.getClaimAsString("scp");
 
-        return roles != null
-                && roles.contains("Tickets.Admin");
+        String cliente = jwt.getClaimAsString("azp");
+
+        return "d52ac8b2-ce58-48df-be35-2d44a273291e"
+                .equals(cliente)
+
+                && permisos != null
+
+                && Arrays.asList(permisos.split("\\s+"))
+                        .contains("Tickets.Admin");
     }
 
 

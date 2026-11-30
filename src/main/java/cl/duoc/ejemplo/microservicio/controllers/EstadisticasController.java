@@ -1,4 +1,3 @@
-
 package cl.duoc.ejemplo.microservicio.controllers;
 
 import cl.duoc.ejemplo.microservicio.model.Ticket;
@@ -7,6 +6,7 @@ import cl.duoc.ejemplo.microservicio.service.TicketS3Service;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Arrays;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -159,7 +159,6 @@ public class EstadisticasController {
 
                         entradasReservadas,
                         entradasVendidas,
-
                         ingresosVentas,
                         montoReservado
 
@@ -169,14 +168,20 @@ public class EstadisticasController {
     }
 
 
-    // VALIDAR ROL ADMINISTRATIVO DESDE JWT
+    // VALIDAR PERMISO ADMINISTRATIVO DESDE JWT DE AZURE B2C
 
     private boolean esAdministrador(Jwt jwt) {
 
-        List<String> roles =
-                jwt.getClaimAsStringList("roles");
+        String permisos = jwt.getClaimAsString("scp");
 
-        return roles != null
-                && roles.contains("Tickets.Admin");
+        String cliente = jwt.getClaimAsString("azp");
+
+        return "d52ac8b2-ce58-48df-be35-2d44a273291e"
+                .equals(cliente)
+
+                && permisos != null
+
+                && Arrays.asList(permisos.split("\\s+"))
+                        .contains("Tickets.Admin");
     }
 }
