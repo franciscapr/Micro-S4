@@ -5,75 +5,138 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Descargar el código desde GitHub
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Iniciar sesión en Docker Hub
       - name: Log in to DockerHub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # 3. Construir la imagen Docker
-      - name: Build Docker Image
+      # Construir productor
+
+      - name: Build Productor
         run: |
           docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/my-app:latest .
 
-      # 4. Publicar la imagen en Docker Hub
-      - name: Push Docker Image
+      # Construir consumidor
+
+      - name: Build Consumidor
+        run: |
+          docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/consumidor:latest ./consumidor
+
+      # Publicar ambas imagenes
+
+      - name: Push Docker Images
         run: |
           docker push ${{ secrets.DOCKERHUB_USERNAME }}/my-app:latest
+          docker push ${{ secrets.DOCKERHUB_USERNAME }}/consumidor:latest
 
-      # 5. Configurar la clave SSH para EC2
+      # Configurar SSH
+
       - name: Configure SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
         run: |
           mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
+          chmod 700 ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
 
-      # 6. Desplegar el microservicio en EC2
-      - name: Deploy to EC2
+      # Transferir credenciales AWS
+
+      - name: Configure AWS Credentials
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          USER_SERVER: ${{ secrets.USER_SERVER }}
         run: |
-          ssh -i ~/.ssh/id_rsa \
-            -o StrictHostKeyChecking=no \
-            -o UserKnownHostsFile=/dev/null \
-            ${{ secrets.USER_SERVER }}@${{ secrets.EC2_HOST }} << 'EOF'
+          umask 077
 
-            set -e
+          printf '%s\n' \
+            "AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID" \
+            "AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY" \
+            "AWS_SESSION_TOKEN=$AWS_SESSION_TOKEN" \
+            "AWS_REGION=us-east-1" \
+            > /tmp/aws.env
 
-            # Autenticarse en Docker Hub
-            echo '${{ secrets.DOCKERHUB_TOKEN }}' | docker login \
-              -u '${{ secrets.DOCKERHUB_USERNAME }}' \
-              --password-stdin
+          scp -i ~/.ssh/deploy_key /tmp/aws.env \
+            "$USER_SERVER@$EC2_HOST:~/.config/micro-s4/aws.env"
 
-            # Descargar la imagen actualizada
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/my-app:latest
+          rm -f /tmp/aws.env
 
-            # Detener el contenedor anterior
-            docker stop my-app || true
-            docker rm my-app || true
+      # Autenticar Docker Hub en EC2
 
-            # Ejecutar el microservicio con Spring Security y S3
-            docker run -d \
-              --name my-app \
-              --restart unless-stopped \
-              -p 8080:8080 \
-              -e AZURE_ISSUER_URI='${{ secrets.AZURE_ISSUER_URI }}' \
-              -e AWS_ACCESS_KEY_ID='${{ secrets.AWS_ACCESS_KEY_ID }}' \
-              -e AWS_SECRET_ACCESS_KEY='${{ secrets.AWS_SECRET_ACCESS_KEY }}' \
-              -e AWS_SESSION_TOKEN='${{ secrets.AWS_SESSION_TOKEN }}' \
-              -e AWS_REGION='us-east-1' \
-              ${{ secrets.DOCKERHUB_USERNAME }}/my-app:latest
+      - name: Docker Login EC2
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          USER_SERVER: ${{ secrets.USER_SERVER }}
+        run: |
+          printf '%s' "$DOCKERHUB_TOKEN" | \
+          ssh -i ~/.ssh/deploy_key "$USER_SERVER@$EC2_HOST" \
+          'sudo docker login -u franciscaparedespr --password-stdin'
 
-            # Comprobar el estado del contenedor
-            docker ps
+      # Desplegar microservicios
+
+      - name: Deploy to EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          USER_SERVER: ${{ secrets.USER_SERVER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$USER_SERVER@$EC2_HOST" << 'EOF'
+
+          set -e
+
+          # Descargar imagenes
+
+          sudo docker pull franciscaparedespr/my-app:latest
+          sudo docker pull franciscaparedespr/consumidor:latest
+
+          # Eliminar contenedores anteriores
+
+          sudo docker rm -f my-app || true
+          sudo docker rm -f consumidor || true
+
+          # Ejecutar productor
+
+          sudo docker run -d \
+            --name my-app \
+            --restart unless-stopped \
+            --network eventos-network \
+            -p 8080:8080 \
+            --env-file "$HOME/rabbitmq/.env" \
+            --env-file "$HOME/.config/micro-s4/aws.env" \
+            -e RABBITMQ_HOST=rabbitmq \
+            franciscaparedespr/my-app:latest
+
+          # Ejecutar consumidor
+
+          sudo docker run -d \
+            --name consumidor \
+            --restart unless-stopped \
+            --network eventos-network \
+            -p 8081:8081 \
+            --env-file "$HOME/rabbitmq/.env" \
+            --env-file "$HOME/.config/micro-s4/aws.env" \
+            --env-file "$HOME/.config/micro-s4/oracle.env" \
+            -e RABBITMQ_HOST=rabbitmq \
+            -v "$HOME/.oracle/wallet_midb1:/wallet:ro" \
+            franciscaparedespr/consumidor:latest
+
+          sudo docker ps
 
           EOF
